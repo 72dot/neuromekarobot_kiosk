@@ -241,7 +241,7 @@ export const DEFAULT_CABLES_CONFIG: CablesConfig = {
   enabled: false,
   count: 0,
   prefix: 'hose',
-  material: 'doosan.cable',
+  material: 'nrmk.cable',
   radius: 0.03,
   tubularSegments: 96,
   radialSegments: 16,

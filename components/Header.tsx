@@ -27,9 +27,9 @@ export function Header() {
   }, [appState, isLoadingVisible]);
 
   return (
-    <div id="doosan-logo" className="absolute top-0 left-[30px] flex items-center h-[100px] pointer-events-none z-[100]">
-      <img src={`${ASSETS_BASE_URL}img/doosan_logo.svg`} alt="Logo" className="h-[20px]" />
-      <span ref={titleRef} id="model-title" className="mt-[4px] ml-[20px] text-[2.2rem] font-bold text-primary"></span>
+    <div id="neuromeka-logo" className="absolute top-0 left-[30px] flex items-center h-[100px] pointer-events-none z-[100]">
+      <img src={`${ASSETS_BASE_URL}img/neuromeka_logo.svg`} alt="Logo" className="h-[14px]" />
+      <span ref={titleRef} id="model-title" className="mt-[2px] ml-[30px] text-[2.2rem] font-bold text-primary"></span>
     </div>
   );
 }
