@@ -202,7 +202,7 @@ export function StatusPanel() {
       </div>
       
       <div id="copy" className="absolute top-1/2 right-[32px] transform translate-x-1/2 -translate-y-1/2 -rotate-90 text-[.7rem] text-gray pointer-events-none">
-        © {year} Doosan Robotics
+        © {year} Neuromeka
       </div>
       
       <div id="help" className="absolute top-0 right-0 px-[30px] h-[100px] content-center text-center z-[102] pointer-events-none">
