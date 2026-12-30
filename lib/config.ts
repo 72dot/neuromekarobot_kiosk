@@ -384,6 +384,17 @@ export const VIEWER_CONFIG = {
       transition_aperture: 0.025,
       transition_maxblur: 0.015
     },
+    menu_chromatic: {
+      enabled: true,
+      maxOffsetX: 0.004,
+      maxOffsetY: 0.002,
+      velocityScale: 1.8,
+      transitionVelocityScale: 0.8,
+      radialModulation: true,
+      modulationOffset: 0.15,
+      smoothing: 0.18,
+      applyDuringTransition: true
+    },
     menu_floor: {
       enabled: true,
       floorY: -8.05,

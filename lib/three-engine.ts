@@ -8,6 +8,7 @@ import {
   EffectPass as PPEffectPass,
   OutlineEffect as PPOutlineEffect,
   SMAAEffect as PPSMAAEffect,
+  ChromaticAberrationEffect as PPChromaticAberrationEffect,
   Effect,
   EffectAttribute,
   BlendFunction,
@@ -2515,6 +2516,16 @@ class ThreeEngine {
   menuOutlineEffect!: PPOutlineEffect;
   menuBokehEffect!: MenuBokehEffect;
   menuBokehPass!: PPEffectPass;
+  menuEffectPass!: PPEffectPass;
+  menuChromaticEffect!: PPChromaticAberrationEffect;
+  menuChromaticPass!: PPEffectPass;
+  private currentMenuChromaticStrength = 0;
+  private _menuChromaticOffset = new THREE.Vector2(0, 0);
+  private _prevTransitionCardPos = new THREE.Vector3();
+  private _currTransitionCardPos = new THREE.Vector3();
+  private _prevTransitionCardScale = new THREE.Vector3(1, 1, 1);
+  private _currTransitionCardScale = new THREE.Vector3(1, 1, 1);
+  private _hasPrevTransitionCardTransform = false;
 
   viewerComposer!: PPComposer;
   viewerOutlineEffect!: PPOutlineEffect;
@@ -2822,12 +2833,24 @@ class ThreeEngine {
     this.menuOutlineEffect.selectionLayer = 11;
 
     const menuSmaaEffect = new PPSMAAEffect();
-    const menuEffectPass = new PPEffectPass(
+    this.menuEffectPass = new PPEffectPass(
       this.camera,
       this.menuOutlineEffect,
       menuSmaaEffect
     );
-    this.menuComposer.addPass(menuEffectPass);
+    this.menuComposer.addPass(this.menuEffectPass);
+
+    // 아웃라인까지 색수차에 포함되도록 menuEffectPass 뒤에 배치 (정지 시 enabled=false + renderToScreen 전환)
+    const chromaConf = (VIEWER_CONFIG.visuals as any).menu_chromatic || {};
+    this.menuChromaticEffect = new PPChromaticAberrationEffect({
+      offset: new THREE.Vector2(0, 0),
+      radialModulation: Boolean(chromaConf.radialModulation ?? true),
+      modulationOffset: Number(chromaConf.modulationOffset ?? 0.15)
+    });
+    this.menuChromaticPass = new PPEffectPass(this.camera, this.menuChromaticEffect);
+    this.menuChromaticPass.enabled = false;
+    this.menuComposer.addPass(this.menuChromaticPass);
+    this.menuEffectPass.renderToScreen = true;
 
     // ====================================================
     // [2] 뷰어 모드 전용 pmndrs/postprocessing 파이프라인
@@ -2880,6 +2903,7 @@ class ThreeEngine {
     this.renderer?.dispose();
     this.handRenderer?.dispose();
     this.menuBokehEffect?.dispose();
+    this.menuChromaticEffect?.dispose();
     this.menuOutlineEffect?.dispose();
     this.menuComposer?.dispose();
     this.viewerComposer?.dispose();
@@ -3132,8 +3156,8 @@ class ThreeEngine {
       const drawContent = (textData: any) => {
         const dataArray = Array.isArray(textData) ? textData : textData.split('').map((c: string) => ({ char: c, isScrambled: false }));
         ctx.clearRect(0, 0, 512, 512); ctx.drawImage(baseCanvas, 0, 0);
-        ctx.font = 'bold 36px Pretendard, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
-        let currentX = 30; const baseY = 512 - 30;
+        ctx.font = 'bold 36px Pretendard, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+        let currentX = 30; const baseY = 30;
         dataArray.forEach((d: any) => { if (d.isScrambled) { ctx.fillStyle = resolveCssColor('var(--color-secondary)', '#00ff24'); ctx.globalAlpha = 0.8; } else { ctx.fillStyle = resolveCssColor('var(--color-primary)', '#00a141'); ctx.globalAlpha = 1.0; } ctx.fillText(d.char, currentX, baseY); currentX += ctx.measureText(d.char).width; });
         ctx.globalAlpha = 1.0; texture.needsUpdate = true;
       };
@@ -3145,13 +3169,13 @@ class ThreeEngine {
         baseCtx.restore();
         baseCtx.lineWidth = 4; baseCtx.strokeStyle = "rgba(255, 255, 255, 0.1)"; baseCtx.stroke();
         const currentNo = String(index + 1).padStart(2, '0'); const totalNo = String(TOTAL_COUNT).padStart(2, '0'); const totalSuffix = ` ⁄ ${totalNo}`;
-        baseCtx.textBaseline = 'top'; baseCtx.textAlign = 'right'; baseCtx.font = '24px Pretendard, sans-serif'; baseCtx.fillStyle = resolveCssColor('var(--color-gray)', '#999'); baseCtx.fillText(`${totalSuffix}`, 512 - 30, 30);
-        const suffixWidth = baseCtx.measureText(`${totalSuffix}`).width; baseCtx.font = 'bold 24px Pretendard, sans-serif'; baseCtx.fillStyle = resolveCssColor('var(--color-primary)', '#00a141'); baseCtx.fillText(`${currentNo}`, 512 - 30 - suffixWidth, 30);
+        baseCtx.textBaseline = 'bottom'; baseCtx.textAlign = 'right'; baseCtx.font = '24px Pretendard, sans-serif'; baseCtx.fillStyle = resolveCssColor('var(--color-gray)', '#999'); baseCtx.fillText(`${totalSuffix}`, 512 - 30, 512 - 30);
+        const suffixWidth = baseCtx.measureText(`${totalSuffix}`).width; baseCtx.font = 'bold 24px Pretendard, sans-serif'; baseCtx.fillStyle = resolveCssColor('var(--color-primary)', '#00a141'); baseCtx.fillText(`${currentNo}`, 512 - 30 - suffixWidth, 512 - 30);
         drawContent(item.name);
       };
 
       const paintNoImage = () => {
-        baseCtx.fillStyle = "rgba(255, 255, 255, 1)"; baseCtx.fillRect(0, 0, 512, 512); baseCtx.textAlign = "center"; baseCtx.font = 'bold 36px Pretendard, sans-serif'; baseCtx.fillStyle = resolveCssColor('var(--color-gray)', '#999'); baseCtx.fillText("NO IMAGE", 256, 256);
+        baseCtx.fillStyle = "rgba(255, 255, 255, 1)"; baseCtx.fillRect(0, 0, 512, 512); baseCtx.textAlign = "center"; baseCtx.font = 'bold 36px Pretendard, sans-serif'; baseCtx.fillStyle = resolveCssColor('var(--color-gray)', '#999');baseCtx.fillText("NO IMAGE", 256, 256);
         drawContent(item.name);
       };
 
@@ -4646,7 +4670,55 @@ class ThreeEngine {
       }
       this.menuShadowProxyGroup.visible = showMenuFloor;
       const Y_STEP = -0.7; const THETA_STEP = 0.6; const idealRotY = -(this.targetScrollIndex * THETA_STEP); const idealPosY = -(this.targetScrollIndex * Y_STEP);
+      const rotDiff = Math.abs(idealRotY - this.helixGroup.rotation.y);
+      const posDiff = Math.abs(idealPosY - this.helixGroup.position.y);
       this.helixGroup.rotation.y += (idealRotY - this.helixGroup.rotation.y) * 0.1; this.helixGroup.position.y += (idealPosY - this.helixGroup.position.y) * 0.1;
+
+      if (this.menuChromaticPass && this.menuChromaticEffect) {
+        const chromaConf = (VIEWER_CONFIG.visuals as any).menu_chromatic || {};
+        const allowDuringTransition = chromaConf.applyDuringTransition !== false;
+        let transitionMotion = 0;
+
+        if (allowDuringTransition && this.transitionData.isActive && this.transitionData.mode !== 'autoScroll' && this.transitionData.mesh) {
+          this.transitionData.mesh.getWorldPosition(this._currTransitionCardPos);
+          this.transitionData.mesh.getWorldScale(this._currTransitionCardScale);
+          if (this._hasPrevTransitionCardTransform) {
+            const safeDelta = Math.max(delta, 1 / 120);
+            const posSpeed = this._currTransitionCardPos.distanceTo(this._prevTransitionCardPos) / safeDelta;
+            const scaleSpeed = this._currTransitionCardScale.distanceTo(this._prevTransitionCardScale) / safeDelta;
+            transitionMotion = (posSpeed + scaleSpeed * 0.6) * Number(chromaConf.transitionVelocityScale ?? 0.8) * 0.15;
+          }
+          this._prevTransitionCardPos.copy(this._currTransitionCardPos);
+          this._prevTransitionCardScale.copy(this._currTransitionCardScale);
+          this._hasPrevTransitionCardTransform = true;
+        } else {
+          this._hasPrevTransitionCardTransform = false;
+        }
+
+        const isAllowedState =
+          chromaConf.enabled !== false &&
+          !this.isIntroAnimating &&
+          (allowDuringTransition || !this.transitionData.isActive);
+        const scrollMotion = (rotDiff + posDiff) * Number(chromaConf.velocityScale ?? 1.8);
+        const rawMotion = isAllowedState ? Math.max(scrollMotion, transitionMotion) : 0;
+        const targetStrength = Math.min(1.0, Math.max(0.0, rawMotion));
+        const smooth = Number(chromaConf.smoothing ?? 0.18);
+        this.currentMenuChromaticStrength += (targetStrength - this.currentMenuChromaticStrength) * smooth;
+
+        if (this.currentMenuChromaticStrength < 0.001) {
+          this.currentMenuChromaticStrength = 0;
+          this.menuChromaticPass.enabled = false;
+          if (this.menuEffectPass) this.menuEffectPass.renderToScreen = true;
+        } else {
+          this.menuChromaticPass.enabled = true;
+          if (this.menuEffectPass) this.menuEffectPass.renderToScreen = false;
+          this._menuChromaticOffset.set(
+            Number(chromaConf.maxOffsetX ?? 0.004) * this.currentMenuChromaticStrength,
+            Number(chromaConf.maxOffsetY ?? 0.002) * this.currentMenuChromaticStrength
+          );
+          this.menuChromaticEffect.offset = this._menuChromaticOffset;
+        }
+      }
       if (this.isIntroAnimating) {
         this.camera.up.copy(this.introCameraUp);
         this.camera.lookAt(this.introCameraLookAt);
