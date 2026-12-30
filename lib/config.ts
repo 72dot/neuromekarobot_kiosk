@@ -281,7 +281,7 @@ export const DEFAULT_COLLISION_CONFIG: CollisionConfig = {
 };
 
 export const DEFAULT_LED_CONFIG: LedConfig = {
-  enabled: true,
+  enabled: false,
   color: "var(--color-secondary)",
   offColor: "var(--color-led-off)",
   emissiveIntensity: 1.0,
