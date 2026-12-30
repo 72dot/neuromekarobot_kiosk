@@ -241,7 +241,7 @@ export const DEFAULT_CABLES_CONFIG: CablesConfig = {
   enabled: false,
   count: 0,
   prefix: 'hose',
-  material: 'nrmk.cable',
+  material: 'inovance.cable',
   radius: 0.03,
   tubularSegments: 96,
   radialSegments: 16,

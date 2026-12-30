@@ -138,7 +138,7 @@ export function Overlay() {
                 <h2 className="text-3xl sm:text-4xl font-bold tracking-tight text-blue">How to Use</h2>
                 <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold tracking-wider uppercase bg-primary/10 text-primary">Kiosk Guide</span>
               </div>
-              <p className="text-xs sm:text-sm text-gray font-medium">Neuromeka : Hand Gesture Interaction System</p>
+              <p className="text-xs sm:text-sm text-gray font-medium">INOVANCE : Hand Gesture Interaction System</p>
             </div>
           </div>
         </header>
