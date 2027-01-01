@@ -3517,8 +3517,8 @@ class ThreeEngine {
       const drawContent = (textData: any) => {
         const dataArray = Array.isArray(textData) ? textData : textData.split('').map((c: string) => ({ char: c, isScrambled: false }));
         ctx.clearRect(0, 0, 512, 512); ctx.drawImage(baseCanvas, 0, 0);
-        ctx.font = 'bold 36px Pretendard, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-        let currentX = 30; const baseY = 30;
+        ctx.font = 'bold 36px Pretendard, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
+        let currentX = 30; const baseY = 512 - 30;
         dataArray.forEach((d: any) => { if (d.isScrambled) { ctx.fillStyle = resolveCssColor('var(--color-secondary)', '#00ff24'); ctx.globalAlpha = 0.8; } else { ctx.fillStyle = resolveCssColor('var(--color-primary)', '#00a141'); ctx.globalAlpha = 1.0; } ctx.fillText(d.char, currentX, baseY); currentX += ctx.measureText(d.char).width; });
         ctx.globalAlpha = 1.0; texture.needsUpdate = true;
       };
@@ -3530,8 +3530,8 @@ class ThreeEngine {
         baseCtx.restore();
         baseCtx.lineWidth = 4; baseCtx.strokeStyle = "rgba(255, 255, 255, 0.1)"; baseCtx.stroke();
         const currentNo = String(index + 1).padStart(2, '0'); const totalNo = String(TOTAL_COUNT).padStart(2, '0'); const totalSuffix = ` ⁄ ${totalNo}`;
-        baseCtx.textBaseline = 'bottom'; baseCtx.textAlign = 'right'; baseCtx.font = '24px Pretendard, sans-serif'; baseCtx.fillStyle = resolveCssColor('var(--color-gray)', '#999'); baseCtx.fillText(`${totalSuffix}`, 512 - 30, 512 - 30);
-        const suffixWidth = baseCtx.measureText(`${totalSuffix}`).width; baseCtx.font = 'bold 24px Pretendard, sans-serif'; baseCtx.fillStyle = resolveCssColor('var(--color-primary)', '#00a141'); baseCtx.fillText(`${currentNo}`, 512 - 30 - suffixWidth, 512 - 30);
+        baseCtx.textBaseline = 'top'; baseCtx.textAlign = 'right'; baseCtx.font = '24px Pretendard, sans-serif'; baseCtx.fillStyle = resolveCssColor('var(--color-gray)', '#999'); baseCtx.fillText(`${totalSuffix}`, 512 - 30, 30);
+        const suffixWidth = baseCtx.measureText(`${totalSuffix}`).width; baseCtx.font = 'bold 24px Pretendard, sans-serif'; baseCtx.fillStyle = resolveCssColor('var(--color-primary)', '#00a141'); baseCtx.fillText(`${currentNo}`, 512 - 30 - suffixWidth, 30);
         drawContent(item.name);
       };
 
