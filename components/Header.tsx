@@ -29,7 +29,7 @@ export function Header() {
   return (
     <div id="inovance-logo" className="absolute top-0 left-[30px] flex items-center h-[100px] pointer-events-none z-[100]">
       <img src={`${ASSETS_BASE_URL}img/inovance_logo.svg`} alt="Logo" className="h-[24px]" />
-      <span ref={titleRef} id="model-title" className="ml-[30px] text-[2.2rem] font-bold text-primary"></span>
+      <span ref={titleRef} id="model-title" className="ml-[20px] text-[2.2rem] font-bold text-primary"></span>
     </div>
   );
 }
