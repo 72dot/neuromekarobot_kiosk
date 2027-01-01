@@ -540,7 +540,7 @@ export class HandEngine {
     const coreAlpha = style.coreAlpha ?? 0.0;
     const rimAlpha = style.rimAlpha ?? 1.0;
 
-    // 사용자가 'P' 키로 변경한 적이 없는 경우에만 설정 파일(HD_catalog.json)의 기본값 적용
+    // 사용자가 'P' 키로 변경한 적이 없는 경우에만 설정 파일(INOVANCE_catalog.json)의 기본값 적용
     const store = useViewerStore.getState();
     if (!store.isPerspectiveOverridden && this.userPerspectiveOverride === null && style.perspective !== undefined) {
       const pVal: any = style.perspective;

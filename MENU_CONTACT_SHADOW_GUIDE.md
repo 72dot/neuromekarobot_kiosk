@@ -1,4 +1,4 @@
-현재 원격 `HD_catalog.json`의 `settings.contact_shadow`에 등록된 각 변수의 역할을 설명드립니다.
+현재 원격 `INOVANCE_catalog.json`의 `settings.contact_shadow`에 등록된 각 변수의 역할을 설명드립니다.
 
 ---
 
@@ -37,4 +37,4 @@
 
 ---
 
-값을 조절하고 싶으시면 말씀해 주세요. 원격 `HD_catalog.json`에 바로 반영해 드리겠습니다!
+값을 조절하고 싶으시면 말씀해 주세요. 원격 `INOVANCE_catalog.json`에 바로 반영해 드리겠습니다!

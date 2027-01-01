@@ -182,9 +182,47 @@ export interface BasePlateConfig {
   shadow_falloff?: number;
   shadow_darkness: number;
   shadow_opacity: number;
+  /** Contact Shadow 색상 (hex 또는 CSS 변수, 기본 '#000000' → 유리판 민트 톤 '#75ede1' 등 지정 가능) */
+  shadow_color?: string;
   plane_color: string;
   plane_opacity: number;
 }
+
+export interface MenuCausticsConfig {
+  /** Rainbow Caustics 활성화 여부 */
+  enabled: boolean;
+  /** 벽면으로부터 코스틱스가 시작되는 최대 임계 거리 (m, 권장: 2.4 ~ 4.2, 기본 3.6) */
+  maxDist: number;
+  /** 최대 선명도 기준 최소 거리 (m, 기본 0.05) */
+  minDist: number;
+  /** 화이트 벽면 감산 착색 강도 (권장: 0.3 ~ 0.8, 기본 0.45) */
+  intensity: number;
+  /** 프리즘 파장 분산 폭 — 거리에 비례해 확산 (권장: 0.08 ~ 0.22, 기본 0.14) */
+  dispersion: number;
+  /** 둥근 사각 베벨 링 기본 폭 (m, 권장: 0.03 ~ 0.08, 기본 0.055) */
+  rimWidth: number;
+  /** 유리판 중앙 볼록 렌즈 집광 강도 (권장: 0.15 ~ 0.4, 기본 0.24) */
+  coreIntensity: number;
+  /** 유리판 회전각(Normal)에 따른 굴절 초점 이동 계수 (권장: 0.15 ~ 0.45, 기본 0.28) */
+  refractShift: number;
+  /** 프리즘 착색 채도 보정 (권장: 1.0 ~ 1.4, 기본 1.18) */
+  saturation: number;
+  /** 유리판 중앙 투과광이 Contact Shadow를 밝히는 비율 (권장: 0.25 ~ 0.6, 기본 0.45) */
+  shadowLift: number;
+}
+
+export const DEFAULT_MENU_CAUSTICS_CONFIG: MenuCausticsConfig = {
+  enabled: true,
+  maxDist: 3.0,
+  minDist: 0.05,
+  intensity: 0.75,
+  dispersion: 0.05,
+  rimWidth: 0.05,
+  coreIntensity: 0.25,
+  refractShift: 0.25,
+  saturation: 1.5,
+  shadowLift: 0.5
+};
 
 export interface MenuFloorConfig {
   enabled: boolean;
@@ -195,6 +233,10 @@ export interface MenuFloorConfig {
   shadowCenterZ: number;
   shadowFar: number;
   rtSize: number;
+  /** Contact Shadow가 시작되는 최대 임계 거리 (m, 권장: 2.4 ~ 4.2, 기본 3.6) */
+  shadow_max_dist?: number;
+  /** Contact Shadow 최대 선명도 기준 최소 거리 (m, 기본 0.05) */
+  shadow_min_dist?: number;
   shadow_blur: number;
   shadow_blur_min?: number;
   shadow_blur_max?: number;
@@ -205,8 +247,11 @@ export interface MenuFloorConfig {
   shadow_perspective_scale_z?: number;
   shadow_darkness: number;
   shadow_opacity: number;
+  /** Contact Shadow 색상 (hex 또는 CSS 변수, 기본 '#000000' → 유리판 민트 톤 '#75ede1' 등 지정 가능) */
+  shadow_color?: string;
   plane_color: string;
   plane_opacity: number;
+  caustics?: Partial<MenuCausticsConfig>;
 }
 
 export interface JointTelemetry {
@@ -404,18 +449,22 @@ export const VIEWER_CONFIG = {
       shadowCenterZ: 1.0,
       shadowFar: 10.0,
       rtSize: 1024,
+      shadow_min_dist: 0.05, // 벽면 최대 선명도 기준 거리 (m)
+      shadow_max_dist: 3.6,  // 이 거리 이상 떨어진 유리판은 Contact Shadow 완전 소멸 (m)
       shadow_blur: 0.5,
-      shadow_blur_min: 0.1,
-      shadow_blur_max: 2.0,
-      shadow_blur_falloff: 1.0,
-      shadow_falloff: 0.5,
+      shadow_blur_min: 0.12,
+      shadow_blur_max: 2.6,
+      shadow_blur_falloff: 1.15,
+      shadow_falloff: 1.35,
       shadow_perspective_scale: 0.08,
       shadow_perspective_scale_x: 0.08, // 좌우(폭) 퍼짐 정도 (클수록 좌우로 넓어짐)
       shadow_perspective_scale_z: 0.08, // 위아래(높이) 퍼짐 정도 (클수록 위아래로 넓어짐)
       shadow_darkness: 1.0,
-      shadow_opacity: 0.1,
+      shadow_opacity: 0.16,
+      shadow_color: '#bdd3d3', // Contact Shadow 색상 (CSS 변수 var(--color-...) 또는 hex 지정 가능)
       plane_color: 'var(--color-bg)',
-      plane_opacity: 1.0
+      plane_opacity: 1.0,
+      caustics: { ...DEFAULT_MENU_CAUSTICS_CONFIG }
     } as MenuFloorConfig,
     // ==========================================
     // [1] 뷰어 모드 파츠 선택 전용 아웃라인 설정

@@ -25,6 +25,7 @@ import {
   DEFAULT_PISTONS_CONFIG,
   DEFAULT_COLLISION_CONFIG,
   DEFAULT_LED_CONFIG,
+  DEFAULT_MENU_CAUSTICS_CONFIG,
   LedConfig,
   CablesConfig,
   CablesCollisionConfig,
@@ -34,6 +35,7 @@ import {
   JointConfigItem,
   JointConstraintRule,
   JointTelemetry,
+  MenuCausticsConfig,
   MenuFloorConfig
 } from './config';
 import { CanvasTextScramble } from './text-scramble';
@@ -2129,6 +2131,19 @@ class ContactShadowFloor {
 
 const MENU_SHADOW_PROXY_LAYER = 15;
 
+const MAX_CAUSTIC_CARDS = 8;
+
+interface CausticCardCandidate {
+  height: number;
+  cx: number; cy: number; cz: number;
+  rx: number; ry: number; rz: number;
+  ux: number; uy: number; uz: number;
+  nx: number; ny: number; nz: number;
+  halfW: number;
+  halfH: number;
+  alpha: number;
+}
+
 class MenuContactShadowFloor {
   public group = new THREE.Group();
   public fillPlane: THREE.Mesh;
@@ -2148,8 +2163,23 @@ class MenuContactShadowFloor {
   public readonly floorY: number;
   public readonly perspectiveScaleX: number;
   public readonly perspectiveScaleZ: number;
+  private shadowMinDist: number;
+  private shadowMaxDist: number;
+  private causticsConfig: MenuCausticsConfig;
+  private transitionShadowFactor = 1.0;
   private shadowPlaneMat: THREE.ShaderMaterial;
   private fillPlaneMat: THREE.MeshBasicMaterial;
+
+  // 0-GC 근접 유리판 코스틱스 Uniform 버퍼 및 임시 연산 벡터
+  private uCardCenterHeight: THREE.Vector4[];
+  private uCardRightAlpha: THREE.Vector4[];
+  private uCardUpHalfW: THREE.Vector4[];
+  private uCardNormalHalfH: THREE.Vector4[];
+  private _cPos = new THREE.Vector3();
+  private _cRight = new THREE.Vector3();
+  private _cUp = new THREE.Vector3();
+  private _cNormal = new THREE.Vector3();
+  private causticCandidates: CausticCardCandidate[] = [];
 
   constructor(config: MenuFloorConfig, renderer?: THREE.WebGLRenderer) {
     const floorY = Number(config.floorY ?? -9.0);
@@ -2164,6 +2194,16 @@ class MenuContactShadowFloor {
     const shadowFar = Number(config.shadowFar ?? 10.0);
     const RT_SIZE = Math.max(128, Number(config.rtSize ?? 1024));
 
+    this.causticsConfig = {
+      ...DEFAULT_MENU_CAUSTICS_CONFIG,
+      ...(config.caustics || {})
+    };
+    this.shadowMinDist = Math.max(0, Number(config.shadow_min_dist ?? this.causticsConfig.minDist ?? 0.05));
+    this.shadowMaxDist = Math.max(
+      this.shadowMinDist + 0.1,
+      Number(config.shadow_max_dist ?? this.causticsConfig.maxDist ?? 3.6)
+    );
+
     const fallbackBlur = Number(config.shadow_blur ?? 2.8);
     const blurMin = Math.max(0, Number(config.shadow_blur_min ?? Math.min(fallbackBlur, 0.4)));
     const blurMax = Math.max(blurMin, Number(config.shadow_blur_max ?? Math.max(fallbackBlur, 4.5)));
@@ -2173,13 +2213,19 @@ class MenuContactShadowFloor {
       blurMin + (blurMax - blurMin) * (2 / 3),
       blurMax
     );
-    const shadowFalloff = Math.max(0.01, Number(config.shadow_falloff ?? 1.5));
-    const blurFalloff = Math.max(0.01, Number(config.shadow_blur_falloff ?? 1.2));
+    const shadowFalloff = Math.max(0.01, Number(config.shadow_falloff ?? 1.35));
+    const blurFalloff = Math.max(0.01, Number(config.shadow_blur_falloff ?? 1.15));
 
-    const darkness = Number(config.shadow_darkness ?? 0.75);
-    this.shadowOpacity = Number(config.shadow_opacity ?? 0.35);
+    const darkness = Number(config.shadow_darkness ?? 1.0);
+    this.shadowOpacity = Number(config.shadow_opacity ?? 0.16);
+    const shadowColor = resolveCssColor(config.shadow_color, '#000000');
     const planeColor = resolveCssColor(config.plane_color, '#ffffff');
     const planeOpacity = Number(config.plane_opacity ?? 1.0);
+
+    this.uCardCenterHeight = Array.from({ length: MAX_CAUSTIC_CARDS }, () => new THREE.Vector4(0, 0, 0, 999));
+    this.uCardRightAlpha = Array.from({ length: MAX_CAUSTIC_CARDS }, () => new THREE.Vector4(1, 0, 0, 0));
+    this.uCardUpHalfW = Array.from({ length: MAX_CAUSTIC_CARDS }, () => new THREE.Vector4(0, 1, 0, 0.6));
+    this.uCardNormalHalfH = Array.from({ length: MAX_CAUSTIC_CARDS }, () => new THREE.Vector4(0, 0, 1, 0.6));
 
     this.group.position.set(0, floorY, 0);
 
@@ -2222,40 +2268,234 @@ class MenuContactShadowFloor {
     this.fillPlane.receiveShadow = false;
     this.group.add(this.fillPlane);
 
-    // 2. Contact Shadow 텍스처 수용 평면 (4-Band R+G+B+A 연속 합성 + Opaque 합성 셰이더)
+    // 2. Contact Shadow(4-Band) + Analytic 5-파장 Rainbow Caustics 통합 수용 평면 (Opaque 버킷 유지)
     const shadowGeo = new THREE.PlaneGeometry(shadowWidth, shadowDepth).rotateX(Math.PI / 2);
+    const cConf = this.causticsConfig;
     this.shadowPlaneMat = new THREE.ShaderMaterial({
       uniforms: {
         tShadow: { value: this.renderTarget.texture },
         uPlaneColor: { value: new THREE.Color(planeColor) },
+        uShadowColor: { value: new THREE.Color(shadowColor) },
         uDarkness: { value: darkness },
         uShadowOpacity: { value: this.shadowOpacity },
-        uPlaneOpacity: { value: planeOpacity }
+        uPlaneOpacity: { value: planeOpacity },
+        uFloorY: { value: floorY },
+        uPerspectiveScaleX: { value: this.perspectiveScaleX },
+        uPerspectiveScaleZ: { value: this.perspectiveScaleZ },
+        uCausticEnabled: { value: cConf.enabled !== false ? 1.0 : 0.0 },
+        uCausticFade: { value: 1.0 },
+        uCausticCount: { value: 0 },
+        uCausticMaxDist: { value: Math.max(0.2, Number(cConf.maxDist ?? this.shadowMaxDist)) },
+        uCausticMinDist: { value: Math.max(0.0, Number(cConf.minDist ?? this.shadowMinDist)) },
+        uCausticIntensity: { value: Math.max(0.0, Number(cConf.intensity ?? 0.45)) },
+        uCausticDispersion: { value: Math.max(0.0, Number(cConf.dispersion ?? 0.14)) },
+        uCausticRimWidth: { value: Math.max(0.005, Number(cConf.rimWidth ?? 0.055)) },
+        uCausticCoreIntensity: { value: Math.max(0.0, Number(cConf.coreIntensity ?? 0.24)) },
+        uCausticRefractShift: { value: Number(cConf.refractShift ?? 0.28) },
+        uCausticSaturation: { value: Math.max(0.0, Number(cConf.saturation ?? 1.18)) },
+        uCausticShadowLift: { value: Math.max(0.0, Number(cConf.shadowLift ?? 0.45)) },
+        uCardCenterHeight: { value: this.uCardCenterHeight },
+        uCardRightAlpha: { value: this.uCardRightAlpha },
+        uCardUpHalfW: { value: this.uCardUpHalfW },
+        uCardNormalHalfH: { value: this.uCardNormalHalfH }
       },
       vertexShader: /* glsl */ `
         varying vec2 vUv;
+        varying vec3 vWorldPos;
         void main() {
           vUv = uv;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
         }
       `,
       fragmentShader: /* glsl */ `
+        #define MAX_CAUSTIC_CARDS ${MAX_CAUSTIC_CARDS}
+
         uniform sampler2D tShadow;
         uniform vec3 uPlaneColor;
+        uniform vec3 uShadowColor;
         uniform float uDarkness;
         uniform float uShadowOpacity;
         uniform float uPlaneOpacity;
+        uniform float uFloorY;
+        uniform float uPerspectiveScaleX;
+        uniform float uPerspectiveScaleZ;
+
+        uniform float uCausticEnabled;
+        uniform float uCausticFade;
+        uniform int uCausticCount;
+        uniform float uCausticMaxDist;
+        uniform float uCausticMinDist;
+        uniform float uCausticIntensity;
+        uniform float uCausticDispersion;
+        uniform float uCausticRimWidth;
+        uniform float uCausticCoreIntensity;
+        uniform float uCausticRefractShift;
+        uniform float uCausticSaturation;
+        uniform float uCausticShadowLift;
+
+        uniform vec4 uCardCenterHeight[MAX_CAUSTIC_CARDS];
+        uniform vec4 uCardRightAlpha[MAX_CAUSTIC_CARDS];
+        uniform vec4 uCardUpHalfW[MAX_CAUSTIC_CARDS];
+        uniform vec4 uCardNormalHalfH[MAX_CAUSTIC_CARDS];
+
         varying vec2 vUv;
+        varying vec3 vWorldPos;
+
+        float sdRoundedBox(vec2 p, vec2 b, float r) {
+          vec2 q = abs(p) - b + vec2(r);
+          return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+        }
+
+        // 5-파장 연속 스펙트럼 가중치 (Red -> Amber -> Green -> Cyan -> Indigo/Violet)
+        vec3 spectrumWeight(float t) {
+          vec3 c0 = vec3(1.00, 0.14, 0.08);
+          vec3 c1 = vec3(1.00, 0.72, 0.10);
+          vec3 c2 = vec3(0.18, 0.92, 0.42);
+          vec3 c3 = vec3(0.10, 0.76, 1.00);
+          vec3 c4 = vec3(0.42, 0.24, 1.00);
+          float s = clamp(t, 0.0, 1.0) * 4.0;
+          if (s < 1.0) return mix(c0, c1, s);
+          if (s < 2.0) return mix(c1, c2, s - 1.0);
+          if (s < 3.0) return mix(c2, c3, s - 2.0);
+          return mix(c3, c4, s - 3.0);
+        }
+
         void main() {
           vec4 s = texture2D(tShadow, vUv);
           float combined = (s.r + s.g + s.b + s.a) * uDarkness;
           float edgeX = smoothstep(0.0, 0.08, vUv.x) * smoothstep(1.0, 0.92, vUv.x);
           float edgeY = smoothstep(0.0, 0.08, vUv.y) * smoothstep(1.0, 0.92, vUv.y);
-          float factor = clamp(combined * edgeX * edgeY * uShadowOpacity, 0.0, 1.0);
+          float edgeMask = edgeX * edgeY;
+          float shadowFactor = clamp(combined * edgeMask * uShadowOpacity, 0.0, 1.0);
+
+          vec3 causticRGB = vec3(0.0);
+
+          if (uCausticEnabled > 0.5 && uCausticCount > 0 && uCausticFade > 0.001) {
+            for (int idx = 0; idx < MAX_CAUSTIC_CARDS; idx++) {
+              if (idx >= uCausticCount) break;
+
+              vec4 ch = uCardCenterHeight[idx];
+              vec4 ra = uCardRightAlpha[idx];
+              float cardAlpha = ra.w;
+              if (cardAlpha <= 0.001) continue;
+
+              vec3 cardCenter = ch.xyz;
+              float centerH = ch.w;
+              float centerProx = smoothstep(uCausticMaxDist, uCausticMinDist, centerH);
+              if (centerProx <= 0.001) continue;
+
+              vec3 cardRight = ra.xyz;
+              vec4 uh = uCardUpHalfW[idx];
+              vec3 cardUp = uh.xyz;
+              float halfW = uh.w;
+              vec4 nh = uCardNormalHalfH[idx];
+              vec3 cardNormal = nh.xyz;
+              float halfH = nh.w;
+
+              // 벽면 수직(Y) 성분 기반 투영 안정화 (카드가 90° 세워질 때 발산 방지)
+              float denom = cardNormal.y;
+              float absDenom = abs(denom);
+              if (absDenom < 0.08) continue;
+              float facing = smoothstep(0.08, 0.36, absDenom);
+
+              // depthMaterial의 원근 투영(x*(1+h*sx), z*(1+h*sz))에 대한 2-Step 정밀 역투영
+              float invSx0 = 1.0 / (1.0 + centerH * uPerspectiveScaleX);
+              float invSz0 = 1.0 / (1.0 + centerH * uPerspectiveScaleZ);
+              vec3 p0 = vec3(vWorldPos.x * invSx0, uFloorY, vWorldPos.z * invSz0);
+              float t1 = dot(cardCenter - p0, cardNormal) / denom;
+              float hClamp = clamp(t1, max(0.0, centerH - 1.2), centerH + 1.2);
+
+              float invSx1 = 1.0 / (1.0 + hClamp * uPerspectiveScaleX);
+              float invSz1 = 1.0 / (1.0 + hClamp * uPerspectiveScaleZ);
+              vec3 p1 = vec3(vWorldPos.x * invSx1, uFloorY, vWorldPos.z * invSz1);
+              float tExact = dot(cardCenter - p1, cardNormal) / denom;
+              float hExact = clamp(tExact, max(0.0, centerH - 1.2), centerH + 1.2);
+
+              vec3 hitWorld = vec3(p1.x, uFloorY + hExact, p1.z);
+              vec3 rel = hitWorld - cardCenter;
+              vec2 baseUV = vec2(dot(rel, cardRight), dot(rel, cardUp));
+
+              // 바운딩 조기 탈출 (성능 최적화)
+              float boundPad = max(halfW, halfH) + 0.85;
+              if (abs(baseUV.x) > boundPad || abs(baseUV.y) > boundPad) continue;
+
+              // 픽셀별 실제 교점 높이 기반 거리 감쇠 (기울어진 유리판의 가까운 모서리는 선명, 먼 모서리는 은은하게 확산)
+              float prox = smoothstep(uCausticMaxDist, uCausticMinDist, hExact);
+              if (prox <= 0.001) continue;
+              float distRatio = 1.0 - prox;
+
+              // 유리판 회전각(Normal XZ) 기반 굴절 초점 이동 방향을 카드 로컬 평면으로 변환
+              vec3 tiltWorld = vec3(cardNormal.x, 0.0, cardNormal.z);
+              vec2 localTilt = vec2(dot(tiltWorld, cardRight), dot(tiltWorld, cardUp));
+              float tiltMag = length(localTilt);
+              vec2 localTiltDir = tiltMag > 0.001 ? (localTilt / tiltMag) : vec2(0.0, 0.0);
+
+              // 회전각에 따른 굴절 시프트 & 거리에 비례한 프리즘 분산 확산
+              vec2 refractOffset = localTilt * (hExact * uCausticRefractShift);
+              float radialSpread = uCausticDispersion * (0.28 + distRatio * 0.95);
+              float tiltSpread = uCausticDispersion * (0.20 + distRatio * 1.15) * tiltMag;
+              float rimW = uCausticRimWidth * (1.0 + distRatio * 2.4);
+              float cornerR = min(0.08 * (halfW / 0.6), min(halfW, halfH) * 0.45);
+
+              // 유리판 내부 볼록 렌즈 초점 위치 (회전각 방향으로 미끄러지듯 이동)
+              vec2 lensCenter = localTilt * (halfW * 0.42);
+              vec2 lensScale = vec2(max(0.15, halfW * 0.72), max(0.15, halfH * 0.72));
+              float coreSharpness = mix(2.8, 1.35, distRatio);
+
+              vec3 cardEnergy = vec3(0.0);
+              for (int k = 0; k < 5; k++) {
+                float lambda = float(k) * 0.25;
+                float shiftSign = (lambda - 0.5) * 2.0; // -1.0 (Red) .. +1.0 (Violet)
+
+                vec2 sampleUV = baseUV - refractOffset - localTiltDir * (shiftSign * tiltSpread);
+                float dBox = sdRoundedBox(sampleUV, vec2(halfW, halfH), cornerR);
+
+                // 베벨 프리즘 링: 45° 베벨 단면에 의한 방사형 파장 분리 + 부드러운 가우시안 링
+                float dRim = dBox - shiftSign * radialSpread * 0.35;
+                float rim = exp(-(dRim * dRim) / max(0.0001, rimW * rimW));
+
+                // 중앙 볼록 렌즈 집광 코어 (유리판 그림자 안쪽에서 회전각에 따라 부드럽게 이동)
+                vec2 lp = (sampleUV - lensCenter) / lensScale;
+                float core = exp(-dot(lp, lp) * coreSharpness) * smoothstep(0.08, -0.06, dBox);
+
+                cardEnergy += spectrumWeight(lambda) * (rim + core * uCausticCoreIntensity);
+              }
+
+              float weight = pow(prox, 1.15) * facing * cardAlpha * edgeMask * uCausticFade * 0.26;
+              causticRGB += cardEnergy * weight;
+            }
+          }
+
+          // Contact Shadow 기본 명도/색상 적용 (지정된 uShadowColor로 착색)
+          vec3 wallColor = mix(uPlaneColor, uShadowColor, shadowFactor);
+
+          // 백색 집광 성분(whiteCore) vs 순수 프리즘 분산 편차(spectralDelta) 분리
+          float whiteCore = min(causticRGB.r, min(causticRGB.g, causticRGB.b));
+          vec3 spectralDelta = max(causticRGB - vec3(whiteCore), vec3(0.0));
+
+          // 1) 유리판 중앙 투과 리프트: 백색 집광부는 회색으로 탁해지지 않고 그림자 내부를 투명하게 밝힘
+          float lift = clamp(whiteCore * uCausticShadowLift, 0.0, 0.85);
+          wallColor = mix(wallColor, uPlaneColor, lift * shadowFactor);
+
+          // 2) 화이트 벽면 전용 감산 착색 (Subtractive Chromatic Tinting):
+          //    빨간빛이 맺히는 곳은 G/B를, 파란빛이 맺히는 곳은 R/G를 미세 감산해 순백(#fff) 위에서도 영롱한 프리즘 발현
+          vec3 compDeficit = vec3(
+            (spectralDelta.g + spectralDelta.b) * 0.55,
+            (spectralDelta.r + spectralDelta.b) * 0.55,
+            (spectralDelta.r + spectralDelta.g) * 0.55
+          );
+          vec3 tintedWall = wallColor * (1.0 - clamp(compDeficit * uCausticIntensity * uCausticSaturation, 0.0, 0.45));
+          // 어두운 섀도우 영역 안에서는 미세 가산 복원으로 투명 발광감 유지
+          tintedWall += spectralDelta * (uCausticIntensity * 0.20 * shadowFactor);
+          tintedWall = clamp(tintedWall, 0.0, 1.0);
+
           if (uPlaneOpacity >= 1.0) {
-            gl_FragColor = vec4(mix(uPlaneColor, vec3(0.0), factor), 1.0);
+            gl_FragColor = vec4(tintedWall, 1.0);
           } else {
-            gl_FragColor = vec4(vec3(0.0), factor);
+            float chromaAlpha = clamp(max(compDeficit.r, max(compDeficit.g, compDeficit.b)) * uCausticIntensity, 0.0, 0.65);
+            gl_FragColor = vec4(tintedWall, clamp(max(shadowFactor, chromaAlpha), 0.0, 1.0));
           }
           #include <colorspace_fragment>
         }
@@ -2299,9 +2539,17 @@ class MenuContactShadowFloor {
     this.shadowCamera.layers.set(MENU_SHADOW_PROXY_LAYER);
     this.group.add(this.shadowCamera);
 
-    // 5. 거리 비례 4-Band (RGBA) DepthMaterial (공용 기본 + 전환 카드 개별 페이드용)
-    this.depthMaterial = this.createDepthMaterial(shadowFalloff, blurFalloff, 1.0, floorY, this.perspectiveScaleX, this.perspectiveScaleZ);
-    this.transitionDepthMaterial = this.createDepthMaterial(shadowFalloff, blurFalloff, 1.0, floorY, this.perspectiveScaleX, this.perspectiveScaleZ);
+    // 5. 거리 비례 smoothstep + 4-Band (RGBA) DepthMaterial (공용 기본 + 전환 카드 개별 페이드용)
+    this.depthMaterial = this.createDepthMaterial(
+      shadowFalloff, blurFalloff, 1.0, floorY,
+      this.shadowMinDist, this.shadowMaxDist,
+      this.perspectiveScaleX, this.perspectiveScaleZ
+    );
+    this.transitionDepthMaterial = this.createDepthMaterial(
+      shadowFalloff, blurFalloff, 1.0, floorY,
+      this.shadowMinDist, this.shadowMaxDist,
+      this.perspectiveScaleX, this.perspectiveScaleZ
+    );
 
     this.horizontalBlurMaterial = new THREE.ShaderMaterial({
       uniforms: THREE.UniformsUtils.clone(contactShadowHorizontalBlurShader.uniforms),
@@ -2329,6 +2577,8 @@ class MenuContactShadowFloor {
     blurFalloff: number,
     initialFactor: number,
     floorY: number,
+    shadowMinDist: number,
+    shadowMaxDist: number,
     perspectiveScaleX: number,
     perspectiveScaleZ: number
   ): THREE.MeshDepthMaterial {
@@ -2337,6 +2587,8 @@ class MenuContactShadowFloor {
     mat.userData.blurFalloff = { value: blurFalloff };
     mat.userData.uFactor = { value: initialFactor };
     mat.userData.uFloorY = { value: floorY };
+    mat.userData.uShadowMinDist = { value: shadowMinDist };
+    mat.userData.uShadowMaxDist = { value: shadowMaxDist };
     mat.userData.uPerspectiveScaleX = { value: perspectiveScaleX };
     mat.userData.uPerspectiveScaleZ = { value: perspectiveScaleZ };
     mat.onBeforeCompile = (shader) => {
@@ -2344,16 +2596,20 @@ class MenuContactShadowFloor {
       shader.uniforms.blurFalloff = mat.userData.blurFalloff;
       shader.uniforms.uFactor = mat.userData.uFactor;
       shader.uniforms.uFloorY = mat.userData.uFloorY;
+      shader.uniforms.uShadowMinDist = mat.userData.uShadowMinDist;
+      shader.uniforms.uShadowMaxDist = mat.userData.uShadowMaxDist;
       shader.uniforms.uPerspectiveScaleX = mat.userData.uPerspectiveScaleX;
       shader.uniforms.uPerspectiveScaleZ = mat.userData.uPerspectiveScaleZ;
       shader.vertexShader = /* glsl */ `
         uniform float uFloorY;
         uniform float uPerspectiveScaleX;
         uniform float uPerspectiveScaleZ;
+        varying float vShadowHeight;
         ${shader.vertexShader.replace(
           '#include <project_vertex>',
           `vec4 shadowWorldPos = modelMatrix * vec4( transformed, 1.0 );
           float shadowHeight = max( 0.0, shadowWorldPos.y - uFloorY );
+          vShadowHeight = shadowHeight;
           float shadowPScaleX = 1.0 + shadowHeight * uPerspectiveScaleX;
           float shadowPScaleZ = 1.0 + shadowHeight * uPerspectiveScaleZ;
           shadowWorldPos.x *= shadowPScaleX;
@@ -2366,11 +2622,16 @@ class MenuContactShadowFloor {
         uniform float shadowFalloff;
         uniform float blurFalloff;
         uniform float uFactor;
+        uniform float uShadowMinDist;
+        uniform float uShadowMaxDist;
+        varying float vShadowHeight;
         ${shader.fragmentShader.replace(
           'gl_FragColor = vec4( vec3( 1.0 - fragCoordZ ), opacity );',
-          `float distNorm = clamp( fragCoordZ, 0.0, 1.0 );
-          float baseAlpha = pow( max( 0.0, 1.0 - distNorm ), shadowFalloff ) * uFactor;
-          float blurT = clamp( pow( distNorm, blurFalloff ), 0.0, 1.0 );
+          `// 임계 거리(uShadowMaxDist) 이내로 들어올 때만 smoothstep으로 0 -> 1 부드럽게 강도 상승
+          float prox = smoothstep( uShadowMaxDist, uShadowMinDist, vShadowHeight );
+          float baseAlpha = pow( prox, shadowFalloff ) * uFactor;
+          // 거리가 멀어질수록 Band 0(날카로움) -> Band 3(넓고 흐림)으로 연속 블러 확산
+          float blurT = clamp( pow( 1.0 - prox, blurFalloff ), 0.0, 1.0 );
           float s = blurT * 3.0;
           float w0 = max( 0.0, 1.0 - abs( s - 0.0 ) );
           float w1 = max( 0.0, 1.0 - abs( s - 1.0 ) );
@@ -2388,8 +2649,101 @@ class MenuContactShadowFloor {
     return mat;
   }
 
+  public updateCausticCards(cards: THREE.Object3D[], transitionMesh?: THREE.Object3D | null) {
+    if (!this.causticsConfig.enabled) {
+      this.shadowPlaneMat.uniforms.uCausticCount.value = 0;
+      return;
+    }
+
+    const maxDist = Math.max(0.2, Number(this.causticsConfig.maxDist ?? this.shadowMaxDist));
+    const candidates = this.causticCandidates;
+    let candCount = 0;
+
+    const pushCard = (card: THREE.Object3D) => {
+      if (!card || !card.visible || card.userData?.suppressShadow) return;
+      if (!card.userData?.isMenuItem) return;
+
+      const matAny = (card as THREE.Mesh).material as any;
+      const firstMat = Array.isArray(matAny) ? matAny[0] : matAny;
+      let alpha = firstMat && typeof firstMat.opacity === 'number' ? firstMat.opacity : 1.0;
+      const proxy = card.userData?.shadowProxy as THREE.Mesh | undefined;
+      if (proxy?.userData?.useTransitionFade) {
+        alpha *= this.transitionShadowFactor;
+      }
+      if (alpha <= 0.005) return;
+
+      const m = card.matrixWorld;
+      this._cPos.setFromMatrixPosition(m);
+      const height = this._cPos.y - this.floorY;
+      // 기울어진 카드 모서리가 maxDist 안에 걸쳐 있을 수 있으므로 여유(+0.7m) 두고 1차 필터링
+      if (height < -0.5 || height > maxDist + 0.7) return;
+
+      m.extractBasis(this._cRight, this._cUp, this._cNormal);
+      const scaleX = this._cRight.length();
+      const scaleY = this._cUp.length();
+      const scaleZ = this._cNormal.length();
+      if (scaleX < 1e-4 || scaleY < 1e-4 || scaleZ < 1e-4) return;
+
+      this._cRight.divideScalar(scaleX);
+      this._cUp.divideScalar(scaleY);
+      this._cNormal.divideScalar(scaleZ);
+
+      let slot = candidates[candCount];
+      if (!slot) {
+        slot = {
+          height: 0,
+          cx: 0, cy: 0, cz: 0,
+          rx: 1, ry: 0, rz: 0,
+          ux: 0, uy: 1, uz: 0,
+          nx: 0, ny: 0, nz: 1,
+          halfW: 0.6, halfH: 0.6,
+          alpha: 1
+        };
+        candidates.push(slot);
+      }
+      slot.height = Math.max(0, height);
+      slot.cx = this._cPos.x; slot.cy = this._cPos.y; slot.cz = this._cPos.z;
+      slot.rx = this._cRight.x; slot.ry = this._cRight.y; slot.rz = this._cRight.z;
+      slot.ux = this._cUp.x; slot.uy = this._cUp.y; slot.uz = this._cUp.z;
+      slot.nx = this._cNormal.x; slot.ny = this._cNormal.y; slot.nz = this._cNormal.z;
+      slot.halfW = 0.6 * scaleX;
+      slot.halfH = 0.6 * scaleY;
+      slot.alpha = alpha;
+      candCount++;
+    };
+
+    for (let i = 0; i < cards.length; i++) {
+      pushCard(cards[i]);
+    }
+    if (transitionMesh && !cards.includes(transitionMesh)) {
+      pushCard(transitionMesh);
+    }
+
+    // 벽면에 가장 가까운 카드 순으로 정렬 (단순 삽입 정렬: 0-GC, 소수 카드에 최적)
+    for (let i = 1; i < candCount; i++) {
+      const key = candidates[i];
+      let j = i - 1;
+      while (j >= 0 && candidates[j].height > key.height) {
+        candidates[j + 1] = candidates[j];
+        j--;
+      }
+      candidates[j + 1] = key;
+    }
+
+    const activeCount = Math.min(candCount, MAX_CAUSTIC_CARDS);
+    for (let i = 0; i < activeCount; i++) {
+      const c = candidates[i];
+      this.uCardCenterHeight[i].set(c.cx, c.cy, c.cz, c.height);
+      this.uCardRightAlpha[i].set(c.rx, c.ry, c.rz, c.alpha);
+      this.uCardUpHalfW[i].set(c.ux, c.uy, c.uz, c.halfW);
+      this.uCardNormalHalfH[i].set(c.nx, c.ny, c.nz, c.halfH);
+    }
+    this.shadowPlaneMat.uniforms.uCausticCount.value = activeCount;
+  }
+
   public setTransitionShadowFactor(factor: number) {
     const clamped = Math.max(0, Math.min(1, factor));
+    this.transitionShadowFactor = clamped;
     this.transitionDepthMaterial.userData.uFactor.value = clamped;
   }
 
@@ -2402,6 +2756,7 @@ class MenuContactShadowFloor {
   public setFade(factor: number) {
     const clamped = Math.max(0, Math.min(1, factor));
     this.shadowPlaneMat.uniforms.uShadowOpacity.value = this.shadowOpacity * clamped;
+    this.shadowPlaneMat.uniforms.uCausticFade.value = clamped;
   }
 
   public clearShadow(renderer: THREE.WebGLRenderer) {
@@ -3077,7 +3432,13 @@ class ThreeEngine {
 
           const contactShadowConf = s.contact_shadow || s.menu_floor;
           if (contactShadowConf) {
+            const prevCaustics = VIEWER_CONFIG.visuals.menu_floor?.caustics;
             VIEWER_CONFIG.visuals.menu_floor = Object.assign(VIEWER_CONFIG.visuals.menu_floor || {}, contactShadowConf);
+            VIEWER_CONFIG.visuals.menu_floor.caustics = {
+              ...DEFAULT_MENU_CAUSTICS_CONFIG,
+              ...(prevCaustics || {}),
+              ...(contactShadowConf.caustics || {})
+            };
             this.syncMenuFloorConfig(VIEWER_CONFIG.visuals.menu_floor);
           }
           if (s.led) {
@@ -3156,8 +3517,8 @@ class ThreeEngine {
       const drawContent = (textData: any) => {
         const dataArray = Array.isArray(textData) ? textData : textData.split('').map((c: string) => ({ char: c, isScrambled: false }));
         ctx.clearRect(0, 0, 512, 512); ctx.drawImage(baseCanvas, 0, 0);
-        ctx.font = 'bold 36px Pretendard, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
-        let currentX = 30; const baseY = 512 - 30;
+        ctx.font = 'bold 36px Pretendard, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+        let currentX = 30; const baseY = 30;
         dataArray.forEach((d: any) => { if (d.isScrambled) { ctx.fillStyle = resolveCssColor('var(--color-secondary)', '#00ff24'); ctx.globalAlpha = 0.8; } else { ctx.fillStyle = resolveCssColor('var(--color-primary)', '#00a141'); ctx.globalAlpha = 1.0; } ctx.fillText(d.char, currentX, baseY); currentX += ctx.measureText(d.char).width; });
         ctx.globalAlpha = 1.0; texture.needsUpdate = true;
       };
@@ -3169,8 +3530,8 @@ class ThreeEngine {
         baseCtx.restore();
         baseCtx.lineWidth = 4; baseCtx.strokeStyle = "rgba(255, 255, 255, 0.1)"; baseCtx.stroke();
         const currentNo = String(index + 1).padStart(2, '0'); const totalNo = String(TOTAL_COUNT).padStart(2, '0'); const totalSuffix = ` ⁄ ${totalNo}`;
-        baseCtx.textBaseline = 'top'; baseCtx.textAlign = 'right'; baseCtx.font = '24px Pretendard, sans-serif'; baseCtx.fillStyle = resolveCssColor('var(--color-gray)', '#999'); baseCtx.fillText(`${totalSuffix}`, 512 - 30, 30);
-        const suffixWidth = baseCtx.measureText(`${totalSuffix}`).width; baseCtx.font = 'bold 24px Pretendard, sans-serif'; baseCtx.fillStyle = resolveCssColor('var(--color-primary)', '#00a141'); baseCtx.fillText(`${currentNo}`, 512 - 30 - suffixWidth, 30);
+        baseCtx.textBaseline = 'bottom'; baseCtx.textAlign = 'right'; baseCtx.font = '24px Pretendard, sans-serif'; baseCtx.fillStyle = resolveCssColor('var(--color-gray)', '#999'); baseCtx.fillText(`${totalSuffix}`, 512 - 30, 512 - 30);
+        const suffixWidth = baseCtx.measureText(`${totalSuffix}`).width; baseCtx.font = 'bold 24px Pretendard, sans-serif'; baseCtx.fillStyle = resolveCssColor('var(--color-primary)', '#00a141'); baseCtx.fillText(`${currentNo}`, 512 - 30 - suffixWidth, 512 - 30);
         drawContent(item.name);
       };
 
@@ -4763,6 +5124,7 @@ class ThreeEngine {
 
       if (this.menuFloor && showMenuFloor && this.renderer) {
         this.syncMenuShadowProxies();
+        this.menuFloor.updateCausticCards(this.helixGroup.children, this.transitionData.mesh);
         this.menuFloor.render(this.renderer, this.scene);
       }
     } else {
